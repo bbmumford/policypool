@@ -10,10 +10,10 @@ import (
 	"github.com/bbmumford/filekind"
 )
 
-// Every new physical connection of an identity pool reads its own file's kind
-// before it is used: a file replaced at the path by one of another kind after
-// the pool opened is refused with ErrFileIdentity, and a file of the pool's
-// kind at another generation is served.
+// Every new physical connection of an identity pool reads its own file's header
+// before it is used: a file replaced at the path after the pool opened is
+// refused with ErrFileIdentity when it is of another kind, and when it is of
+// the pool's kind at another generation.
 func TestANewConnectionChecksTheFileItOpened(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
@@ -39,7 +39,7 @@ func TestANewConnectionChecksTheFileItOpened(t *testing.T) {
 	if err := os.Rename(newer, path); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.ExecContext(ctx, "SELECT 1"); err != nil {
-		t.Fatalf("a query on a file of the pool's kind at another generation = %v", err)
+	if _, err := db.ExecContext(ctx, "SELECT 1"); !errors.Is(err, ErrFileIdentity) || !errors.Is(err, filekind.ErrNewerGeneration) {
+		t.Fatalf("a query on a file of the pool's kind at another generation = %v, want ErrFileIdentity (newer generation)", err)
 	}
 }

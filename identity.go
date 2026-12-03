@@ -15,15 +15,12 @@ import (
 // registry and format define them.
 //
 // WHAT CONSUMES IT: OpenFile and OpenFileConnector, which check the header when
-// the pool opens, stamp a new empty file with it, and refuse every caller's
-// statement that would assign either header field; AdvanceGeneration, the one
-// way such a pool's file moves to a later generation; CheckIdentity, for a pool
-// this package did not open.
+// the pool opens and on every new physical connection, stamp a new empty file
+// with it, and refuse every caller's statement that would assign either header
+// field; CheckIdentity, for a pool this package did not open.
 //
-// CONDITIONS. Generation is the generation this code writes and the newest it
-// reads. Oldest is the oldest it reads; 0 reads Generation only, so a release
-// that still reads the file an older release left declares that generation
-// until its update is confirmed. CheckOnly is for a file that is a copy of a
+// CONDITIONS. Generation is the one generation this code writes and reads; a
+// file at any other generation is refused. CheckOnly is for a file that is a copy of a
 // database its source stamped, as an embedded replica is: the header is
 // checked and never stamped, so an unstamped file is refused like any other
 // file not of the kind, since stamping the copy would give it a header its
@@ -31,34 +28,29 @@ import (
 type Identity struct {
 	Kind       filekind.Kind
 	Generation int32
-	Oldest     int32
 	CheckOnly  bool
 }
 
 func (id Identity) want() filekind.Want {
-	oldest := id.Oldest
-	if oldest == 0 {
-		oldest = id.Generation
-	}
-	return filekind.Want{Kind: id.Kind, Newest: id.Generation, Oldest: oldest}
+	return filekind.Want{Kind: id.Kind, Generation: id.Generation}
 }
 
-// valid refuses an Identity no file could carry: an unregistered kind, a
-// generation below 1, an oldest above the generation.
+// valid refuses an Identity no file could carry: an unregistered kind or a
+// generation below 1.
 func (id Identity) valid() bool {
 	_, registered := filekind.Lookup(id.Kind)
-	return registered && id.Generation >= 1 && id.Oldest >= 0 && id.Oldest <= id.Generation
+	return registered && id.Generation >= 1
 }
 
 // ErrFileIdentity is the kind of every header refusal: the file is unstamped
 // and already holds a schema, belongs to another application, is another or an
-// unknown kind, or carries a generation outside the Identity's range. The error
+// unknown kind, or carries a generation other than the Identity's. The error
 // also matches filekind's sentinel for the reason (errors.Is), and its text
 // holds only the two header numbers. A cache's opener rebuilds the file on it;
 // an authoritative file's opener stops and reports it.
 var ErrFileIdentity = errors.New("policypool: file identity refused")
 
-// ErrFileBusy is an open's or AdvanceGeneration's answer when the header it
+// ErrFileBusy is an open's answer when the header it
 // wrote committed but the checkpoint that carries it into the main file was
 // kept from finishing by another connection's read, after the bounded retries
 // checkpointHeader makes. The file holds the identity, read through the engine;
@@ -111,7 +103,7 @@ func (e *identityError) Unwrap() error        { return e.cause }
 
 // OpenFile is Open for a database file that must carry identity in its header.
 // After the policy is proved on the first connection, the header is checked:
-// a file holding identity's kind at a generation it reads opens; a new file,
+// a file holding identity's kind at its generation opens; a new file,
 // unstamped and holding no schema, is stamped with identity's kind and
 // generation, once however many openers race (filekind.Create); anything else
 // is ErrFileIdentity. Every connection of the pool then refuses a statement
@@ -130,8 +122,8 @@ func OpenFileConnector(ctx context.Context, base driver.Connector, policy Connec
 	return openConnector(ctx, base, policy, &identity)
 }
 
-// releaseConn is the deferred Close of the one connection proveIdentity and
-// AdvanceGeneration each take from the pool. Close only hands the connection
+// releaseConn is the deferred Close of the one connection proveIdentity takes
+// from the pool. Close only hands the connection
 // back to the pool, and its one error, sql.ErrConnDone, means it is back
 // already; the caller acts on the check's own result, so Close's is dropped.
 func releaseConn(conn *sql.Conn) { _ = conn.Close() }
@@ -160,7 +152,7 @@ func proveIdentity(ctx context.Context, db *sql.DB, identity Identity) error {
 // CheckIdentity checks the header of the file behind db, a pool this package
 // did not open, against identity, and never stamps it, whatever CheckOnly
 // says: the file is refused (ErrFileIdentity) unless it carries identity's
-// kind at a generation identity reads. Engine failures keep the package's
+// kind at identity's generation. Engine failures keep the package's
 // redaction.
 //
 // WHAT CONSUMES IT: a holder whose connections cannot carry a ConnectionPolicy,
@@ -174,59 +166,6 @@ func CheckIdentity(ctx context.Context, db *sql.DB, identity Identity) error {
 	}
 	identity.CheckOnly = true
 	return proveIdentity(ctx, db, identity)
-}
-
-// AdvanceGeneration moves the file of a pool opened with OpenFile or
-// OpenFileConnector to generation, for an update's confirm step. migrate runs
-// in one transaction with the new user_version, so the format change and the
-// number that names it commit together or not at all; the header is then
-// checkpointed into the file. migrate runs under the pool's refusals, header
-// assignments included.
-//
-// It refuses (ErrPolicyRefused) a pool opened without an Identity or with a
-// CheckOnly one, whose file only its source may change, and refuses
-// (ErrFileIdentity) a file not of the pool's kind or already past generation;
-// advancing to the generation a file holds runs migrate and changes nothing
-// else. The pool's own Identity is not changed: the caller reopens with the
-// new one once the update is confirmed.
-func AdvanceGeneration(ctx context.Context, db *sql.DB, generation int32, migrate func(context.Context, *sql.Tx) error) error {
-	if ctx == nil || db == nil || migrate == nil || generation < 1 {
-		return ErrPolicyRefused
-	}
-	conn, err := db.Conn(ctx)
-	if err != nil {
-		return publicErrorUnder(ctx, err)
-	}
-	defer releaseConn(conn)
-	var identity *Identity
-	if err := conn.Raw(func(dc any) error {
-		pc, ok := dc.(*policyConn)
-		if !ok || pc.identity == nil || pc.identity.CheckOnly {
-			return ErrPolicyRefused
-		}
-		identity = pc.identity
-		return nil
-	}); err != nil {
-		return err
-	}
-	if _, err := filekind.Check(ctx, conn, filekind.Want{Kind: identity.Kind, Newest: generation}); err != nil {
-		return identityRefusal(ctx, err)
-	}
-	tx, err := conn.BeginTx(ctx, nil)
-	if err != nil {
-		return publicErrorUnder(ctx, err)
-	}
-	if err := migrate(ctx, tx); err != nil {
-		return errors.Join(err, tx.Rollback())
-	}
-	if err := withStamping(conn, func() error { return filekind.SetHeader(ctx, tx, identity.Kind, generation) }); err != nil {
-		_ = tx.Rollback()
-		return identityRefusal(ctx, err)
-	}
-	if err := tx.Commit(); err != nil {
-		return publicErrorUnder(ctx, err)
-	}
-	return identityRefusal(ctx, checkpointHeader(ctx, conn, filekind.Checkpoint(ctx, conn)))
 }
 
 // withStamping runs f with conn's header-assignment refusal lifted, and always

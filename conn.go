@@ -20,8 +20,9 @@ type policyConnector struct {
 	identity *Identity
 	// proved is set by openProved once the pool's first connection proved
 	// identity; from then on every new physical connection reads its own
-	// file's kind before it is handed out (connectionKind), so a file
-	// replaced at the path after the pool opened is refused, not used.
+	// file's header before it is handed out (connectionIdentity), so a file
+	// replaced at the path after the pool opened, or changed to another kind
+	// or generation, is refused, not used.
 	proved atomic.Bool
 }
 
@@ -54,7 +55,7 @@ func (c *policyConnector) Connect(ctx context.Context) (driver.Conn, error) {
 		return nil, publicErrorUnder(ctx, preferredCause(err, conn.Close()))
 	}
 	if c.identity != nil && c.proved.Load() {
-		if err := connectionKind(ctx, conn, c.identity.Kind); err != nil {
+		if err := connectionIdentity(ctx, conn, c.identity.want()); err != nil {
 			if closeErr := conn.Close(); closeErr != nil {
 				return nil, errors.Join(err, publicErrorUnder(ctx, closeErr))
 			}
@@ -108,7 +109,7 @@ type policyConn struct {
 //
 // On a pool opened with an Identity it also refuses a statement assigning
 // application_id or user_version, so the file's kind and format generation
-// change only through this package's stamp and AdvanceGeneration.
+// change only through this package's stamp of a new file.
 func (c *policyConn) refuses(query string) bool {
 	return c.policy.defined() && (disablesForeignKeys(query) ||
 		c.identity != nil && !c.stamping && assignsIdentity(query))
@@ -249,13 +250,10 @@ func (c *policyConn) CheckNamedValue(value *driver.NamedValue) error {
 	return checker.CheckNamedValue(value)
 }
 
-// connectionKind reads the header of the file conn opened and refuses it
-// (ErrFileIdentity) unless it is a stamped file of kind. Any generation is
-// accepted: AdvanceGeneration moves the file past the pool's Identity, which
-// its holder reopens with once the update is confirmed, and the pool's own
-// connections keep serving until then. Engine failures keep the package's
-// redaction.
-func connectionKind(ctx context.Context, conn driver.Conn, kind filekind.Kind) error {
+// connectionIdentity reads the header of the file conn opened and refuses it
+// (ErrFileIdentity) unless it holds want's kind at want's generation. Engine
+// failures keep the package's redaction.
+func connectionIdentity(ctx context.Context, conn driver.Conn, want filekind.Want) error {
 	app, err := pragmaValue(ctx, conn, "PRAGMA application_id")
 	if err != nil {
 		return connectionKindError(ctx, err)
@@ -268,7 +266,7 @@ func connectionKind(ctx context.Context, conn driver.Conn, kind filekind.Kind) e
 		return &identityError{cause: filekind.ErrUnreadableHeader}
 	}
 	h := filekind.Header{ApplicationID: int32(app), UserVersion: int32(version)}
-	if err := h.Expect(filekind.Want{Kind: kind, Newest: math.MaxInt32}); err != nil {
+	if err := h.Expect(want); err != nil {
 		return &identityError{cause: err}
 	}
 	return nil

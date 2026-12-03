@@ -117,23 +117,3 @@ func TestCheckIdentityChecksAPoolItDidNotOpen(t *testing.T) {
 		t.Fatalf("CheckIdentity(no kind) = %v, want ErrPolicyRefused", err)
 	}
 }
-
-// TestAdvanceGenerationRefusesACheckOnlyPool: only the copy's source changes
-// its format, so a CheckOnly pool cannot advance its file.
-func TestAdvanceGenerationRefusesACheckOnlyPool(t *testing.T) {
-	ctx := context.Background()
-	path := filepath.Join(t.TempDir(), "copy.db")
-	plainFile(t, path, int64(filekind.Fixture.ApplicationID()), 1)
-	db, err := openIdentity(t, path, copyIdentity)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ran := false
-	err = AdvanceGeneration(ctx, db, 2, func(context.Context, *sql.Tx) error { ran = true; return nil })
-	if !errors.Is(err, ErrPolicyRefused) || ran {
-		t.Fatalf("AdvanceGeneration on a CheckOnly pool = %v (migrate ran %v), want ErrPolicyRefused", err, ran)
-	}
-	if h, _ := filekind.ReadFileHeader(path); h.UserVersion != 1 {
-		t.Fatalf("the copy's header moved to %+v", h)
-	}
-}

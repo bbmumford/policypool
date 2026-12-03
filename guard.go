@@ -45,8 +45,7 @@ func disablesForeignKeys(query string) bool {
 //
 // WHAT CONSUMES IT: policyConn's refusal on a pool opened with an Identity, so
 // no caller of that pool changes what its file says it is. The pool's own
-// stamp at open and AdvanceGeneration run with the refusal lifted on the one
-// connection they hold.
+// stamp at open runs with the refusal lifted on the one connection it holds.
 //
 // CONDITIONS. Statements are read as disablesForeignKeys reads them. After an
 // optional EXPLAIN or EXPLAIN QUERY PLAN, PRAGMA [schema.]application_id or

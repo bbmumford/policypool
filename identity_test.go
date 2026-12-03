@@ -119,11 +119,22 @@ func TestOpenFileRefusesAFileOfAnotherIdentity(t *testing.T) {
 	}
 }
 
-func TestOpenFileReadsTheOldestDeclared(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "f.db")
-	plainFile(t, path, int64(filekind.Fixture.ApplicationID()), 1)
-	if _, err := openIdentity(t, path, Identity{Kind: filekind.Fixture, Generation: 2, Oldest: 1}); err != nil {
-		t.Fatalf("a release that still reads generation 1: %v", err)
+// TestOpenFileRefusesAnotherGeneration: a file of the Identity's kind at an
+// older or a newer generation than the Identity's is refused.
+func TestOpenFileRefusesAnotherGeneration(t *testing.T) {
+	for _, tc := range []struct {
+		file   int64
+		reason error
+	}{
+		{1, filekind.ErrOlderGeneration},
+		{3, filekind.ErrNewerGeneration},
+	} {
+		path := filepath.Join(t.TempDir(), "f.db")
+		plainFile(t, path, int64(filekind.Fixture.ApplicationID()), tc.file)
+		db, err := openIdentity(t, path, Identity{Kind: filekind.Fixture, Generation: 2})
+		if db != nil || !errors.Is(err, ErrFileIdentity) || !errors.Is(err, tc.reason) {
+			t.Fatalf("OpenFile(generation 2) of a generation %d file = %v, %v, want ErrFileIdentity (%v)", tc.file, db, err, tc.reason)
+		}
 	}
 }
 
@@ -132,8 +143,7 @@ func TestOpenFileRefusesAnIdentityNoFileCarries(t *testing.T) {
 	for _, id := range []Identity{
 		{Kind: 0xEE, Generation: 1},
 		{Kind: filekind.Fixture, Generation: 0},
-		{Kind: filekind.Fixture, Generation: 1, Oldest: 2},
-		{Kind: filekind.Fixture, Generation: 1, Oldest: -1},
+		{Kind: filekind.Fixture, Generation: -1},
 	} {
 		if db, err := openIdentity(t, path, id); db != nil || !errors.Is(err, ErrPolicyRefused) {
 			t.Fatalf("OpenFile(%+v) = %v, %v, want ErrPolicyRefused", id, db, err)
@@ -177,7 +187,7 @@ func TestOpenFilePoolRefusesHeaderAssignments(t *testing.T) {
 			t.Errorf("Prepare(%q) = %v, want ErrPolicyRefused", s, err)
 		}
 	}
-	if h, err := filekind.Check(ctx, db, filekind.Want{Kind: filekind.Fixture, Newest: 1}); err != nil {
+	if h, err := filekind.Check(ctx, db, filekind.Want{Kind: filekind.Fixture, Generation: 1}); err != nil {
 		t.Fatalf("the bare reads: %+v, %v", h, err)
 	}
 	if h, _ := filekind.ReadFileHeader(path); h.UserVersion != 1 {
@@ -201,70 +211,5 @@ func TestOpenLeavesHeaderAssignmentsToItsCaller(t *testing.T) {
 		if _, err := db.Exec(s); err != nil {
 			t.Fatalf("Exec(%q) on a pool without an Identity: %v", s, err)
 		}
-	}
-}
-
-func TestAdvanceGenerationMovesTheFormatWithItsMigration(t *testing.T) {
-	ctx := context.Background()
-	path := filepath.Join(t.TempDir(), "f.db")
-	db, err := openIdentity(t, path, fixtureIdentity)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := db.Exec("CREATE TABLE t (k INTEGER PRIMARY KEY)"); err != nil {
-		t.Fatal(err)
-	}
-	failing := errors.New("migration failed")
-	err = AdvanceGeneration(ctx, db, 2, func(ctx context.Context, tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, "ALTER TABLE t ADD COLUMN v TEXT"); err != nil {
-			return err
-		}
-		return failing
-	})
-	if !errors.Is(err, failing) {
-		t.Fatalf("a failing migration = %v", err)
-	}
-	if h, _ := filekind.ReadFileHeader(path); h.UserVersion != 1 {
-		t.Fatalf("a failed migration moved the generation to %d", h.UserVersion)
-	}
-	if _, err := db.Exec("SELECT v FROM t"); err == nil {
-		t.Fatal("a failed migration kept its column")
-	}
-
-	err = AdvanceGeneration(ctx, db, 2, func(ctx context.Context, tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, "PRAGMA user_version = 9"); !errors.Is(err, ErrPolicyRefused) {
-			return fmt.Errorf("migrate set the header: %v", err)
-		}
-		_, err := tx.ExecContext(ctx, "ALTER TABLE t ADD COLUMN v TEXT")
-		return err
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if h, err := filekind.ReadFileHeader(path); err != nil || h.UserVersion != 2 {
-		t.Fatalf("after AdvanceGeneration the file holds %+v, %v", h, err)
-	}
-	if _, err := db.Exec("SELECT v FROM t"); err != nil {
-		t.Fatalf("the migration's column: %v", err)
-	}
-	if _, err := db.Exec("PRAGMA user_version = 3"); !errors.Is(err, ErrPolicyRefused) {
-		t.Fatalf("the refusal is lifted after AdvanceGeneration: %v", err)
-	}
-	if err := AdvanceGeneration(ctx, db, 1, func(context.Context, *sql.Tx) error { return nil }); !errors.Is(err, ErrFileIdentity) ||
-		!errors.Is(err, filekind.ErrNewerGeneration) {
-		t.Fatalf("lowering the generation = %v", err)
-	}
-
-	plain, err := Open(ctx, "sqlite", filepath.Join(t.TempDir(), "p.db"), ForeignKeysRequired)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		if err := plain.Close(); err != nil {
-			t.Errorf("plain.Close: %v", err)
-		}
-	}()
-	if err := AdvanceGeneration(ctx, plain, 2, func(context.Context, *sql.Tx) error { return nil }); !errors.Is(err, ErrPolicyRefused) {
-		t.Fatalf("AdvanceGeneration on a pool without an Identity = %v", err)
 	}
 }

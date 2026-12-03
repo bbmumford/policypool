@@ -27,7 +27,7 @@ if errors.Is(err, policypool.ErrUnreachable) { /* retry later */ }
 
 ### A file of a known kind
 
-`OpenFile` and `OpenFileConnector` open a pool as `Open` and `OpenConnector` do, then check the file's identity header against an `Identity` (a filekind kind, the generation the code writes and the oldest it reads). A new empty file is stamped once however many openers race; a file of another kind or application, an unregistered kind, or a generation outside the range is refused with `ErrFileIdentity`. Every connection of such a pool refuses a statement that assigns `application_id` or `user_version`, so the identity changes only through `AdvanceGeneration`, which runs the caller's migration and the new generation in one transaction.
+`OpenFile` and `OpenFileConnector` open a pool as `Open` and `OpenConnector` do, then check the file's identity header against an `Identity` (a filekind kind and the one generation the code writes and reads). A new empty file is stamped once however many openers race; a file of another kind or application, an unregistered kind, or any other generation is refused with `ErrFileIdentity`, at open and on every new physical connection. Every connection of such a pool refuses a statement that assigns `application_id` or `user_version`, so only the stamp of a new file sets the identity.
 
 ## Dependencies
 
