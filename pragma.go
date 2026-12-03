@@ -87,18 +87,6 @@ func establishForeignKeys(ctx context.Context, conn driver.Conn) error {
 			return withContext(ctx, err)
 		}
 	}
-	if legacy, ok := conn.(driver.Execer); ok { //nolint:staticcheck // a driver without ExecerContext may still offer Execer, as database/sql allows.
-		if err := contextError(ctx); err != nil {
-			return err
-		}
-		result, err := legacy.Exec(statement, nil)
-		if errors.Is(err, driver.ErrSkip) && result != nil {
-			return ErrDriverFailed
-		}
-		if !errors.Is(err, driver.ErrSkip) {
-			return withContext(ctx, err)
-		}
-	}
 
 	stmt, err := preparePolicy(ctx, conn, statement)
 	if err != nil {
@@ -128,18 +116,6 @@ func establishForeignKeys(ctx context.Context, conn driver.Conn) error {
 func queryPolicy(ctx context.Context, conn driver.Conn, query string) (driver.Rows, error) {
 	if contextual, ok := conn.(driver.QueryerContext); ok {
 		rows, err := contextual.QueryContext(ctx, query, nil)
-		if errors.Is(err, driver.ErrSkip) && rows != nil {
-			return nil, preferredCause(ErrDriverFailed, rows.Close())
-		}
-		if !errors.Is(err, driver.ErrSkip) {
-			return checkedRows(ctx, rows, err)
-		}
-	}
-	if legacy, ok := conn.(driver.Queryer); ok { //nolint:staticcheck // a driver without QueryerContext may still offer Queryer, as database/sql allows.
-		if err := contextError(ctx); err != nil {
-			return nil, err
-		}
-		rows, err := legacy.Query(query, nil)
 		if errors.Is(err, driver.ErrSkip) && rows != nil {
 			return nil, preferredCause(ErrDriverFailed, rows.Close())
 		}

@@ -281,6 +281,16 @@ func (c *preparedOnlyConn) Prepare(query string) (driver.Stmt, error) {
 	}
 }
 
+// ExecContext and QueryContext skip every statement, so each one reaches the
+// connection through Prepare, as database/sql allows a driver to ask.
+func (*preparedOnlyConn) ExecContext(context.Context, string, []driver.NamedValue) (driver.Result, error) {
+	return nil, driver.ErrSkip
+}
+
+func (*preparedOnlyConn) QueryContext(context.Context, string, []driver.NamedValue) (driver.Rows, error) {
+	return nil, driver.ErrSkip
+}
+
 func (*preparedOnlyConn) Close() error { return nil }
 func (*preparedOnlyConn) Begin() (driver.Tx, error) {
 	return nil, errors.New("transactions unsupported")

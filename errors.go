@@ -33,23 +33,6 @@ func withContext(ctx context.Context, err error) error {
 	return err
 }
 
-func hasNamedValue(values []driver.NamedValue) bool {
-	for _, value := range values {
-		if value.Name != "" {
-			return true
-		}
-	}
-	return false
-}
-
-func namedToValues(values []driver.NamedValue) []driver.Value {
-	args := make([]driver.Value, len(values))
-	for i := range values {
-		args[i] = values[i].Value
-	}
-	return args
-}
-
 func preferredCause(primary, secondary error) error {
 	if primary != nil && (errors.Is(primary, context.Canceled) || errors.Is(primary, context.DeadlineExceeded) || errors.Is(primary, driver.ErrBadConn)) {
 		return primary

@@ -66,9 +66,10 @@ var (
 	ErrNotADatabase = errors.New("policypool: file is not a readable database")
 
 	// ErrDriverFailed is every other failure: an unregistered driver name, a
-	// driver error no other kind describes, or a driver that breaks the
-	// database/sql contract by returning driver.ErrSkip beside a result, or a
-	// nil connection, statement or rows with no error.
+	// driver error no other kind describes, a connection that does not offer
+	// both driver.ExecerContext and driver.QueryerContext, or a driver that
+	// breaks the database/sql contract by returning driver.ErrSkip beside a
+	// result, or a nil connection, statement or rows with no error.
 	ErrDriverFailed = errors.New("policypool: driver failed")
 )
 

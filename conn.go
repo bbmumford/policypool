@@ -39,6 +39,14 @@ func (c *policyConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	if conn == nil {
 		return nil, ErrDriverFailed
 	}
+	// Every statement a policy connection passes on goes through the
+	// connection's ExecerContext or QueryerContext, so a connection offering
+	// either alone, or neither, is refused here, before any statement runs.
+	execer, execs := conn.(driver.ExecerContext)
+	queryer, queries := conn.(driver.QueryerContext)
+	if !execs || !queries {
+		return nil, publicErrorUnder(ctx, preferredCause(ErrDriverFailed, conn.Close()))
+	}
 	if err := contextError(ctx); err != nil {
 		return nil, publicErrorUnder(ctx, preferredCause(err, conn.Close()))
 	}
@@ -56,7 +64,7 @@ func (c *policyConnector) Connect(ctx context.Context) (driver.Conn, error) {
 	if err := contextError(ctx); err != nil {
 		return nil, publicErrorUnder(ctx, preferredCause(err, conn.Close()))
 	}
-	return &policyConn{Conn: conn, policy: c.policy, identity: c.identity}, nil
+	return &policyConn{Conn: conn, execer: execer, queryer: queryer, policy: c.policy, identity: c.identity}, nil
 }
 
 func (c *policyConnector) Driver() driver.Driver { return c.base.Driver() }
@@ -81,7 +89,11 @@ func (c *policyConnector) Close() error {
 // alone keeps the connection's setting on after Connect.
 type policyConn struct {
 	driver.Conn
-	policy ConnectionPolicy
+	// execer and queryer are Conn's ExecerContext and QueryerContext, which
+	// Connect requires of every connection it hands out.
+	execer  driver.ExecerContext
+	queryer driver.QueryerContext
+	policy  ConnectionPolicy
 	// identity is the pool's Identity, nil on a pool opened without one.
 	identity *Identity
 	// stamping lifts the header-assignment refusal while this package itself
@@ -188,22 +200,8 @@ func (c *policyConn) ExecContext(ctx context.Context, query string, args []drive
 	if c.refuses(query) {
 		return nil, ErrPolicyRefused
 	}
-	if contextual, ok := c.Conn.(driver.ExecerContext); ok {
-		result, err := contextual.ExecContext(ctx, query, args)
-		return result, withContext(ctx, err)
-	}
-	legacy, ok := c.Conn.(driver.Execer) //nolint:staticcheck // a wrapped driver without ExecerContext may still offer Execer, which database/sql also falls back to.
-	if !ok || hasNamedValue(args) {
-		return nil, driver.ErrSkip
-	}
-	result, err := legacy.Exec(query, namedToValues(args))
-	if err != nil {
-		return nil, err
-	}
-	if err := contextError(ctx); err != nil {
-		return nil, err
-	}
-	return result, nil
+	result, err := c.execer.ExecContext(ctx, query, args)
+	return result, withContext(ctx, err)
 }
 
 func (c *policyConn) QueryContext(ctx context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
@@ -213,22 +211,8 @@ func (c *policyConn) QueryContext(ctx context.Context, query string, args []driv
 	if c.refuses(query) {
 		return nil, ErrPolicyRefused
 	}
-	if contextual, ok := c.Conn.(driver.QueryerContext); ok {
-		rows, err := contextual.QueryContext(ctx, query, args)
-		return checkedRows(ctx, rows, err)
-	}
-	legacy, ok := c.Conn.(driver.Queryer) //nolint:staticcheck // a wrapped driver without QueryerContext may still offer Queryer, which database/sql also falls back to.
-	if !ok || hasNamedValue(args) {
-		return nil, driver.ErrSkip
-	}
-	rows, err := legacy.Query(query, namedToValues(args))
-	if err != nil {
-		return nil, err
-	}
-	if err := contextError(ctx); err != nil {
-		return nil, preferredCause(err, rows.Close())
-	}
-	return rows, nil
+	rows, err := c.queryer.QueryContext(ctx, query, args)
+	return checkedRows(ctx, rows, err)
 }
 
 // ResetSession runs each time database/sql hands a pooled connection out again.
