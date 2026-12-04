@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.3.0](https://github.com/bbmumford/policypool/compare/v0.2.0...v0.3.0) (2026-12-04)
+
+
+### ⚠ BREAKING CHANGES
+
+* Identity.Oldest and AdvanceGeneration are removed.
+* a driver whose connections lack either context form fails to open with ErrDriverFailed.
+
+### Bug Fixes
+
+* go.mod requires filekind v0.3.0, the release whose Want names one generation, as Identity now reads it ([5fbc39c](https://github.com/bbmumford/policypool/commit/5fbc39c384a4c6657c849f9f335fa8ee053bdc8d))
+
+
+### Code Refactoring
+
+* a pool connection must offer ExecerContext and QueryerContext, and one that does not is refused at open ([ae40173](https://github.com/bbmumford/policypool/commit/ae40173d4b99085c36b97eb54b78e343bec9f436))
+* an Identity names one generation, and every new connection checks the file's kind and generation ([e81d208](https://github.com/bbmumford/policypool/commit/e81d208dc67403d8cbd866ed3fcf25d4e9fd934f))
+
 ## [0.2.0](https://github.com/bbmumford/policypool/compare/v0.1.0...v0.2.0) (2026-11-28)
 
 
