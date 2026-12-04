@@ -3,7 +3,7 @@ module github.com/bbmumford/policypool
 go 1.27.4
 
 require (
-	github.com/bbmumford/filekind v0.2.0
+	github.com/bbmumford/filekind v0.3.0
 	modernc.org/sqlite v1.53.0
 )
 
